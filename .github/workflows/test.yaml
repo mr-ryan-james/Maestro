@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        java-version: [17]
+        java-version: [21]
 
     steps:
       - name: Clone repository
@@ -45,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        java-version: [17]
+        java-version: [21]
 
     steps:
       # This is needed to enable hardware acceleration
@@ -66,7 +66,7 @@ jobs:
           cache: gradle
 
       - name: Run Integration test
-        if: matrix.java-version == '17'
+        if: matrix.java-version == '21'
         id: integration-test
         uses: reactivecircus/android-emulator-runner@v2
         with:
