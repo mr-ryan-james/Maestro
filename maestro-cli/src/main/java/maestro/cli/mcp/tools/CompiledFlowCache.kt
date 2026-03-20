@@ -24,7 +24,7 @@ internal object CompiledFlowCache {
         val commands: List<MaestroCommand>,
         val flowHash: String,
         val envHash: String,
-        val projectIndexVersion: String,
+        val dependencyVersion: String,
         val compiledAtMs: Long,
         val sourceCommandCount: Int,
         val optimizedCommandCount: Int,
@@ -34,11 +34,13 @@ internal object CompiledFlowCache {
     private data class InlineCacheKey(
         val basePath: String,
         val digest: String,
+        val dependencyVersion: String,
     )
 
     private data class FileCacheKey(
         val absolutePath: String,
         val digest: String,
+        val dependencyVersion: String,
     )
 
     private val inlineCache = ConcurrentHashMap<InlineCacheKey, List<MaestroCommand>>()
@@ -46,39 +48,65 @@ internal object CompiledFlowCache {
     private val compiledFileCache = ConcurrentHashMap<String, CompiledFlow>()
     private val compiledInlineCache = ConcurrentHashMap<String, CompiledFlow>()
 
-    fun readInlineFlow(flowPath: Path, flowYaml: String): List<MaestroCommand> {
-        return compileInlineFlow(flowPath, flowYaml).commands
+    fun readInlineFlow(
+        flowPath: Path,
+        flowYaml: String,
+        dependencyVersion: String = "static",
+    ): List<MaestroCommand> {
+        return compileInlineFlow(
+            flowPath = flowPath,
+            flowYaml = flowYaml,
+            dependencyVersion = dependencyVersion,
+        ).commands
     }
 
     fun compileInlineFlow(
         flowPath: Path,
         flowYaml: String,
         env: Map<String, String> = emptyMap(),
-        projectIndexVersion: String = "static",
+        dependencyVersion: String = "static",
+        allowCache: Boolean = true,
     ): CompiledFlow {
         val normalizedPath = flowPath.toAbsolutePath().normalize().toString()
         val cacheKey = InlineCacheKey(
             basePath = normalizedPath,
             digest = digest(flowYaml),
+            dependencyVersion = dependencyVersion,
         )
 
         inlineCache.keys.removeIf { key -> key.basePath == normalizedPath && key != cacheKey }
 
-        val commands = inlineCache.computeIfAbsent(cacheKey) {
+        val commands = if (allowCache) {
+            inlineCache.computeIfAbsent(cacheKey) {
+                YamlCommandReader.readCommands(flowPath, flowYaml)
+            }
+        } else {
             YamlCommandReader.readCommands(flowPath, flowYaml)
         }
         val optimized = optimizeCommands(commands)
         val compiledKey = compiledKey(
             flowHash = cacheKey.digest,
             envHash = digestEnv(env),
-            projectIndexVersion = projectIndexVersion,
+            dependencyVersion = dependencyVersion,
         )
+        if (!allowCache) {
+            return CompiledFlow(
+                commands = optimized.commands,
+                flowHash = cacheKey.digest,
+                envHash = digestEnv(env),
+                dependencyVersion = dependencyVersion,
+                compiledAtMs = System.currentTimeMillis(),
+                sourceCommandCount = commands.size,
+                optimizedCommandCount = optimized.commands.size,
+                optimizationSummary = optimized.summary,
+            )
+        }
         return compiledInlineCache.computeIfAbsent(compiledKey) {
             CompiledFlow(
                 commands = optimized.commands,
                 flowHash = cacheKey.digest,
                 envHash = digestEnv(env),
-                projectIndexVersion = projectIndexVersion,
+                dependencyVersion = dependencyVersion,
                 compiledAtMs = System.currentTimeMillis(),
                 sourceCommandCount = commands.size,
                 optimizedCommandCount = optimized.commands.size,
@@ -87,25 +115,37 @@ internal object CompiledFlowCache {
         }
     }
 
-    fun readFlowFile(flowPath: Path): List<MaestroCommand> {
-        return compileFlowFile(flowPath).commands
+    fun readFlowFile(
+        flowPath: Path,
+        dependencyVersion: String = "static",
+    ): List<MaestroCommand> {
+        return compileFlowFile(
+            flowPath = flowPath,
+            dependencyVersion = dependencyVersion,
+        ).commands
     }
 
     fun compileFlowFile(
         flowPath: Path,
         env: Map<String, String> = emptyMap(),
-        projectIndexVersion: String = "static",
+        dependencyVersion: String = "static",
+        allowCache: Boolean = true,
     ): CompiledFlow {
         val normalizedPath = flowPath.toAbsolutePath().normalize()
         val flowText = Files.readString(normalizedPath)
         val cacheKey = FileCacheKey(
             absolutePath = normalizedPath.toString(),
             digest = digest(flowText),
+            dependencyVersion = dependencyVersion,
         )
 
         fileCache.keys.removeIf { key -> key.absolutePath == cacheKey.absolutePath && key != cacheKey }
 
-        val commands = fileCache.computeIfAbsent(cacheKey) {
+        val commands = if (allowCache) {
+            fileCache.computeIfAbsent(cacheKey) {
+                YamlCommandReader.readCommands(normalizedPath, flowText)
+            }
+        } else {
             YamlCommandReader.readCommands(normalizedPath, flowText)
         }
         val optimized = optimizeCommands(commands)
@@ -113,14 +153,26 @@ internal object CompiledFlowCache {
         val compiledKey = compiledKey(
             flowHash = flowDigest,
             envHash = digestEnv(env),
-            projectIndexVersion = projectIndexVersion,
+            dependencyVersion = dependencyVersion,
         )
+        if (!allowCache) {
+            return CompiledFlow(
+                commands = optimized.commands,
+                flowHash = flowDigest,
+                envHash = digestEnv(env),
+                dependencyVersion = dependencyVersion,
+                compiledAtMs = System.currentTimeMillis(),
+                sourceCommandCount = commands.size,
+                optimizedCommandCount = optimized.commands.size,
+                optimizationSummary = optimized.summary,
+            )
+        }
         return compiledFileCache.computeIfAbsent(compiledKey) {
             CompiledFlow(
                 commands = optimized.commands,
                 flowHash = flowDigest,
                 envHash = digestEnv(env),
-                projectIndexVersion = projectIndexVersion,
+                dependencyVersion = dependencyVersion,
                 compiledAtMs = System.currentTimeMillis(),
                 sourceCommandCount = commands.size,
                 optimizedCommandCount = optimized.commands.size,
@@ -334,8 +386,8 @@ internal object CompiledFlowCache {
     private fun compiledKey(
         flowHash: String,
         envHash: String,
-        projectIndexVersion: String,
-    ): String = "$flowHash::$envHash::$projectIndexVersion"
+        dependencyVersion: String,
+    ): String = "$flowHash::$envHash::$dependencyVersion"
 
     private fun digestEnv(env: Map<String, String>): String {
         if (env.isEmpty()) {

@@ -12,6 +12,62 @@ import org.junit.jupiter.api.Test
 
 internal class MaestroCommandSerializationTest {
     @Test
+    fun `elementSelector returns optional selector for AssertAnyVisibleCommand`() {
+        val optionalSelector = ElementSelector(
+            idRegex = "academy-lesson-list-item",
+            optional = true,
+        )
+        val command = MaestroCommand(
+            AssertAnyVisibleCommand(
+                selectors = listOf(
+                    ElementSelector(textRegex = "Continue"),
+                    optionalSelector,
+                ),
+            ),
+        )
+
+        assertThat(command.elementSelector()).isEqualTo(optionalSelector)
+    }
+
+    @Test
+    fun `serialize AssertAnyVisibleCommand`() {
+        val command = MaestroCommand(
+            AssertAnyVisibleCommand(
+                selectors = listOf(
+                    ElementSelector(textRegex = "Continue"),
+                    ElementSelector(idRegex = "academy-lesson-list-item"),
+                ),
+                timeout = "5000",
+                label = "Await completion outcome",
+            ),
+        )
+
+        val serializedCommandJson = command.toJson()
+        val deserializedCommand = objectMapper.readValue(serializedCommandJson, MaestroCommand::class.java)
+
+        @Language("json")
+        val expectedJson = """
+            {
+              "assertAnyVisibleCommand" : {
+                "selectors" : [ {
+                  "textRegex" : "Continue",
+                  "optional" : false
+                }, {
+                  "idRegex" : "academy-lesson-list-item",
+                  "optional" : false
+                } ],
+                "timeout" : "5000",
+                "label" : "Await completion outcome",
+                "optional" : false
+              }
+            }
+          """.trimIndent()
+
+        assertThat(serializedCommandJson).isEqualTo(expectedJson)
+        assertThat(deserializedCommand).isEqualTo(command)
+    }
+
+    @Test
     fun `serialize TapOnElementCommand`() {
         // given
         val command = MaestroCommand(

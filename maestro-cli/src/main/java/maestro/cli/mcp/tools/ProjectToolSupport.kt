@@ -18,6 +18,8 @@ import maestro.AutomationSnapshotMode
 import maestro.AutomationSnapshotRequest
 import maestro.DEFAULT_AUTOMATION_FIELDS
 import maestro.cli.daemon.DaemonProjectCatalog
+import maestro.cli.daemon.DaemonProjectFingerprint
+import maestro.cli.daemon.FlowDependencyVersion
 import maestro.cli.mcp.McpSessionRegistry
 import maestro.cli.report.TestDebugReporter
 import maestro.cli.session.MaestroSessionManager
@@ -28,12 +30,16 @@ import maestro.device.DeviceService
 import maestro.device.Platform
 import maestro.orchestra.MaestroCommand
 import maestro.orchestra.Orchestra
+import maestro.orchestra.error.SyntaxError
 import maestro.orchestra.util.Env.withDefaultEnvVars
 import maestro.orchestra.util.Env.withEnv
 import maestro.orchestra.util.Env.withInjectedShellEnvVars
 import maestro.utils.MaestroRunMetadata
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.FileSystemException
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.Paths
 import kotlin.system.measureTimeMillis
@@ -46,6 +52,13 @@ internal object ProjectToolSupport {
         val confidence: Double,
         val rationale: String,
         val bounds: String?,
+    )
+
+    private data class CompileFailure(
+        val failureClass: String,
+        val infrastructure: Boolean,
+        val retryable: Boolean,
+        val fallbackRecommended: Boolean,
     )
 
     fun optionalString(request: CallToolRequest, vararg names: String): String? =
@@ -294,6 +307,158 @@ internal object ProjectToolSupport {
         }
     }
 
+    private fun compiledFlowFailureJson(
+        sessionHandle: McpSessionRegistry.SessionHandle,
+        flowPath: Path,
+        error: Throwable,
+        failure: CompileFailure,
+        dependencyVersion: FlowDependencyVersion? = null,
+    ): JsonObject {
+        val rootCause = error.rootCause()
+        return buildJsonObject {
+            put("ok", JsonPrimitive(false))
+            put("success", JsonPrimitive(false))
+            put("status", JsonPrimitive("failed"))
+            put("exitCode", JsonPrimitive(1))
+            put("error", JsonPrimitive(rootCause.message ?: rootCause::class.java.simpleName))
+            put("detail", JsonPrimitive(rootCause::class.java.name))
+            put("failure_class", JsonPrimitive(failure.failureClass))
+            put("infrastructure", JsonPrimitive(failure.infrastructure))
+            put("retryable", JsonPrimitive(failure.retryable))
+            put("fallback_recommended", JsonPrimitive(failure.fallbackRecommended))
+            put("flow_path", JsonPrimitive(flowPath.toAbsolutePath().toString()))
+            put("session_id", JsonPrimitive(sessionHandle.sessionId))
+            put("device_id", JsonPrimitive(sessionHandle.deviceId))
+            dependencyVersion?.let { version ->
+                put("dependency_version", JsonPrimitive(version.version))
+                put("dependency_cacheable", JsonPrimitive(version.cacheable))
+                put(
+                    "dependency_files",
+                    buildJsonArray {
+                        version.files.forEach { file -> add(JsonPrimitive(file)) }
+                    },
+                )
+                put(
+                    "dependency_missing_files",
+                    buildJsonArray {
+                        version.missingFiles.forEach { file -> add(JsonPrimitive(file)) }
+                    },
+                )
+                put(
+                    "dependency_dynamic_references",
+                    buildJsonArray {
+                        version.dynamicReferences.forEach { token -> add(JsonPrimitive(token)) }
+                    },
+                )
+            }
+        }
+    }
+
+    private fun enrichCompiledFlowResult(
+        base: JsonObject,
+        sessionHandle: McpSessionRegistry.SessionHandle,
+        flowPath: Path,
+        dependencyVersion: FlowDependencyVersion,
+        flowError: Throwable?,
+    ): JsonObject {
+        val failure = when {
+            base["ok"]?.jsonPrimitive?.booleanOrNull == true -> CompileFailure(
+                failureClass = "none",
+                infrastructure = false,
+                retryable = false,
+                fallbackRecommended = false,
+            )
+            flowError?.isSessionTransportFailure() == true -> CompileFailure(
+                failureClass = "session_transport",
+                infrastructure = true,
+                retryable = true,
+                fallbackRecommended = true,
+            )
+            else -> CompileFailure(
+                failureClass = "app",
+                infrastructure = false,
+                retryable = false,
+                fallbackRecommended = false,
+            )
+        }
+        return buildJsonObject {
+            base.forEach { (key, value) -> put(key, value) }
+            put("failure_class", JsonPrimitive(failure.failureClass))
+            put("infrastructure", JsonPrimitive(failure.infrastructure))
+            put("retryable", JsonPrimitive(failure.retryable))
+            put("fallback_recommended", JsonPrimitive(failure.fallbackRecommended))
+            put("flow_path", JsonPrimitive(flowPath.toAbsolutePath().toString()))
+            put("session_id", JsonPrimitive(sessionHandle.sessionId))
+            put("dependency_version", JsonPrimitive(dependencyVersion.version))
+            put("dependency_cacheable", JsonPrimitive(dependencyVersion.cacheable))
+            put(
+                "dependency_files",
+                buildJsonArray {
+                    dependencyVersion.files.forEach { file -> add(JsonPrimitive(file)) }
+                },
+            )
+            put(
+                "dependency_missing_files",
+                buildJsonArray {
+                    dependencyVersion.missingFiles.forEach { file -> add(JsonPrimitive(file)) }
+                },
+            )
+            put(
+                "dependency_dynamic_references",
+                buildJsonArray {
+                    dependencyVersion.dynamicReferences.forEach { token -> add(JsonPrimitive(token)) }
+                },
+            )
+        }
+    }
+
+    private fun Throwable.rootCause(): Throwable =
+        generateSequence(this) { current -> current.cause }.last()
+
+    private fun Throwable.isSessionTransportFailure(): Boolean {
+        val message = generateSequence(this) { current -> current.cause }
+            .mapNotNull { current -> current.message?.takeIf(String::isNotBlank) }
+            .joinToString("\n")
+        return listOf(
+            "Failed to connect to /127.0.0.1",
+            "Unable to set permissions",
+            "Connection refused",
+            "Connection reset",
+            "Broken pipe",
+        ).any(message::contains)
+    }
+
+    private fun classifyCompileFailure(error: Throwable): CompileFailure {
+        return when (error.rootCause()) {
+            is SyntaxError,
+            is IllegalArgumentException -> CompileFailure(
+                failureClass = "input",
+                infrastructure = false,
+                retryable = false,
+                fallbackRecommended = false,
+            )
+            is NoSuchFileException,
+            is FileSystemException -> CompileFailure(
+                failureClass = "compile_graph",
+                infrastructure = true,
+                retryable = false,
+                fallbackRecommended = true,
+            )
+            is IOException -> CompileFailure(
+                failureClass = "daemon_io",
+                infrastructure = true,
+                retryable = false,
+                fallbackRecommended = true,
+            )
+            else -> CompileFailure(
+                failureClass = "compile",
+                infrastructure = false,
+                retryable = false,
+                fallbackRecommended = false,
+            )
+        }
+    }
+
     fun resolveDeviceId(request: CallToolRequest): String {
         optionalString(request, "device_id", "deviceId")?.let { return it }
 
@@ -526,13 +691,47 @@ internal object ProjectToolSupport {
         initializeRunMetadata(sessionHandle.owner, sessionHandle.label)
         installDebugOutputs(debugOutputDir, testOutputDir)
 
-        val compiled = CompiledFlowCache.compileFlowFile(
-            flowPath = flowPath,
-            env = env,
-            projectIndexVersion = projectIndexVersion(sessionHandle.projectRoot, forceRefresh = true),
-        )
-        val finalEnv = env
-            .withInjectedShellEnvVars()
+        val compileEnv = env.withInjectedShellEnvVars()
+        val dependencyVersion = runCatching {
+            DaemonProjectFingerprint.flowDependencyVersion(
+                projectRoot = sessionHandle.projectRoot?.let(Paths::get),
+                flowPath = flowPath,
+                env = compileEnv,
+            )
+        }.getOrElse { error ->
+            return compiledFlowFailureJson(
+                sessionHandle = sessionHandle,
+                flowPath = flowPath,
+                error = error,
+                failure = classifyCompileFailure(error),
+            )
+        }
+        val compiled = runCatching {
+            CompiledFlowCache.compileFlowFile(
+                flowPath = flowPath,
+                env = env,
+                dependencyVersion = dependencyVersion.version,
+                allowCache = dependencyVersion.cacheable,
+            )
+        }.getOrElse { error ->
+            val failure = when {
+                error.isSessionTransportFailure() -> CompileFailure(
+                    failureClass = "session_transport",
+                    infrastructure = true,
+                    retryable = true,
+                    fallbackRecommended = true,
+                )
+                else -> classifyCompileFailure(error)
+            }
+            return compiledFlowFailureJson(
+                sessionHandle = sessionHandle,
+                flowPath = flowPath,
+                error = error,
+                failure = failure,
+                dependencyVersion = dependencyVersion,
+            )
+        }
+        val finalEnv = compileEnv
             .withDefaultEnvVars(flowFile, sessionHandle.deviceId)
         val commands = compiled.commands.withEnv(finalEnv)
         var flowSucceeded = false
@@ -571,7 +770,7 @@ internal object ProjectToolSupport {
             },
         )
 
-        return buildFlowRunJson(
+        val baseResult = buildFlowRunJson(
             sessionHandle = sessionHandle,
             flowPath = flowPath,
             flowSource = "flow_file",
@@ -579,6 +778,13 @@ internal object ProjectToolSupport {
             elapsedMs = elapsedMs,
             compiled = compiled,
             flowSucceeded = flowSucceeded,
+            flowError = flowError,
+        )
+        return enrichCompiledFlowResult(
+            base = baseResult,
+            sessionHandle = sessionHandle,
+            flowPath = flowPath,
+            dependencyVersion = dependencyVersion,
             flowError = flowError,
         )
     }
@@ -617,14 +823,49 @@ internal object ProjectToolSupport {
         initializeRunMetadata(sessionHandle.owner, sessionHandle.label)
         installDebugOutputs(debugOutputDir, testOutputDir)
 
-        val compiled = CompiledFlowCache.compileInlineFlow(
-            flowPath = inlinePath,
-            flowYaml = flowYaml,
-            env = env,
-            projectIndexVersion = projectIndexVersion(sessionHandle.projectRoot, forceRefresh = true),
-        )
-        val finalEnv = env
-            .withInjectedShellEnvVars()
+        val compileEnv = env.withInjectedShellEnvVars()
+        val dependencyVersion = runCatching {
+            DaemonProjectFingerprint.inlineFlowDependencyVersion(
+                projectRoot = sessionHandle.projectRoot?.let(Paths::get),
+                flowPath = inlinePath,
+                flowYaml = flowYaml,
+                env = compileEnv,
+            )
+        }.getOrElse { error ->
+            return compiledFlowFailureJson(
+                sessionHandle = sessionHandle,
+                flowPath = inlinePath,
+                error = error,
+                failure = classifyCompileFailure(error),
+            )
+        }
+        val compiled = runCatching {
+            CompiledFlowCache.compileInlineFlow(
+                flowPath = inlinePath,
+                flowYaml = flowYaml,
+                env = env,
+                dependencyVersion = dependencyVersion.version,
+                allowCache = dependencyVersion.cacheable,
+            )
+        }.getOrElse { error ->
+            val failure = when {
+                error.isSessionTransportFailure() -> CompileFailure(
+                    failureClass = "session_transport",
+                    infrastructure = true,
+                    retryable = true,
+                    fallbackRecommended = true,
+                )
+                else -> classifyCompileFailure(error)
+            }
+            return compiledFlowFailureJson(
+                sessionHandle = sessionHandle,
+                flowPath = inlinePath,
+                error = error,
+                failure = failure,
+                dependencyVersion = dependencyVersion,
+            )
+        }
+        val finalEnv = compileEnv
             .withDefaultEnvVars(inlinePath.toFile(), sessionHandle.deviceId)
         val commands = compiled.commands.withEnv(finalEnv)
         val flowName = inlinePath.fileName.toString().substringBeforeLast('.')
@@ -664,7 +905,7 @@ internal object ProjectToolSupport {
             },
         )
 
-        return buildFlowRunJson(
+        val baseResult = buildFlowRunJson(
             sessionHandle = sessionHandle,
             flowPath = inlinePath,
             flowSource = "inline_yaml",
@@ -672,6 +913,13 @@ internal object ProjectToolSupport {
             elapsedMs = elapsedMs,
             compiled = compiled,
             flowSucceeded = flowSucceeded,
+            flowError = flowError,
+        )
+        return enrichCompiledFlowResult(
+            base = baseResult,
+            sessionHandle = sessionHandle,
+            flowPath = inlinePath,
+            dependencyVersion = dependencyVersion,
             flowError = flowError,
         )
     }
@@ -719,7 +967,7 @@ internal object ProjectToolSupport {
         put("compiled_flow_ms", JsonPrimitive(elapsedMs))
         put("flow_hash", JsonPrimitive(compiled.flowHash))
         put("env_hash", JsonPrimitive(compiled.envHash))
-        put("project_index_version", JsonPrimitive(compiled.projectIndexVersion))
+        put("dependency_version", JsonPrimitive(compiled.dependencyVersion))
         put("compiled_at_ms", JsonPrimitive(compiled.compiledAtMs))
         put(
             "optimization_summary",

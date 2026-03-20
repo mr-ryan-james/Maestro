@@ -351,6 +351,7 @@ class Orchestra(
             is AssertConditionCommand -> assertConditionCommand(command)
             is DismissKnownOverlaysCommand -> dismissKnownOverlaysCommand(command)
             is TapFirstVisibleNowCommand -> tapFirstVisibleNowCommand(command)
+            is AssertAnyVisibleCommand -> assertAnyVisibleCommand(command)
             is AssertNoneVisibleNowCommand -> assertNoneVisibleNowCommand(command)
             is AssertNoDefectsWithAICommand -> assertNoDefectsWithAICommand(command, maestroCommand)
             is AssertWithAICommand -> assertWithAICommand(command, maestroCommand)
@@ -549,6 +550,104 @@ class Orchestra(
             waitUntilVisible = false,
             config = null,
         )
+    }
+
+    private fun assertAnyVisibleCommand(command: AssertAnyVisibleCommand): Boolean {
+        if (command.selectors.isEmpty()) {
+            throw MaestroException.InvalidCommand("assertAnyVisible requires at least one selector")
+        }
+
+        val selectorDescriptions = command.selectors.map { it.description() }
+        val timeout = conditionLookupTimeout(command.timeoutMs() ?: lookupTimeoutMs, immediate = false)
+        val debugMessage = """
+            Assertion that any selector is visible failed. Check the UI hierarchy in debug artifacts to verify the element state and properties.
+
+            Possible causes:
+            - The expected post-action UI may have landed on a different screen than the test models
+            - The selector list may be too narrow for the valid success states
+            - The UI may still be settling, or this could be a real regression
+        """.trimIndent()
+
+        val automationSelectors = command.selectors.mapNotNull { selector -> selector.toAutomationSelector() }
+        if (automationSelectors.size == command.selectors.size) {
+            val startedAt = System.currentTimeMillis()
+            var matchedSelectorDescription: String? = null
+            var resultSource = "minimal_query"
+            try {
+                LiveTraceLogger.note(
+                    event = "ASSERT_ANY_VISIBLE_BATCH",
+                    detail = "phase=start selectorCount=${automationSelectors.size} source=minimal_query timeoutMs=$timeout",
+                )
+                val matched = MaestroTimer.withTimeout(timeout) {
+                    val result = maestro.driver.queryAutomationElements(
+                        AutomationQueryRequest(
+                            selectors = automationSelectors,
+                            interactiveOnly = false,
+                            fields = DEFAULT_AUTOMATION_FIELDS,
+                            includeStatusBars = false,
+                            includeSafariWebViews = false,
+                            excludeKeyboardElements = false,
+                        ),
+                    )
+                    resultSource = result.source
+                    val firstMatch = result.matches.firstOrNull { match -> match.matchCount > 0 }
+                    if (firstMatch != null) {
+                        matchedSelectorDescription =
+                            selectorDescriptions.getOrNull(firstMatch.selectorIndex)
+                                ?: "selector[${firstMatch.selectorIndex}]"
+                        true
+                    } else {
+                        if (timeout > 0L) {
+                            MaestroTimer.sleep(MaestroTimer.Reason.BUFFER, 150L)
+                        }
+                        null
+                    }
+                } == true
+
+                LiveTraceLogger.note(
+                    event = "ASSERT_ANY_VISIBLE_BATCH",
+                    detail = "phase=end selectorCount=${automationSelectors.size} source=$resultSource matched=$matched selector=${matchedSelectorDescription ?: "none"} durationMs=${System.currentTimeMillis() - startedAt}",
+                )
+
+                if (matched) {
+                    return false
+                }
+            } catch (throwable: Throwable) {
+                LiveTraceLogger.note(
+                    event = "ASSERT_ANY_VISIBLE_BATCH_FAILED",
+                    detail = "selectorCount=${automationSelectors.size} detail=${throwable.message ?: throwable::class.java.simpleName}",
+                )
+            }
+        }
+
+        val visibleSelector = MaestroTimer.withTimeout(timeout) {
+            val firstVisibleSelector = command.selectors.firstOrNull { selector ->
+                isSelectorVisible(
+                    selector = selector,
+                    commandOptional = command.optional,
+                    timeoutMs = 0L,
+                )
+            }
+
+            if (firstVisibleSelector != null) {
+                firstVisibleSelector
+            } else {
+                if (timeout > 0L) {
+                    MaestroTimer.sleep(MaestroTimer.Reason.BUFFER, 150L)
+                }
+                null
+            }
+        }
+
+        if (visibleSelector == null) {
+            throw MaestroException.AssertionFailure(
+                message = "Assertion is false: none of the selectors are visible (${selectorDescriptions.joinToString()})",
+                hierarchyRoot = maestro.viewHierarchy().root,
+                debugMessage = debugMessage,
+            )
+        }
+
+        return false
     }
 
     private fun assertNoneVisibleNowCommand(command: AssertNoneVisibleNowCommand): Boolean {

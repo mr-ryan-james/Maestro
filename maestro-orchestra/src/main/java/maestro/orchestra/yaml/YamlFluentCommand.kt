@@ -772,8 +772,29 @@ data class YamlFluentCommand(
     }
 
     private fun extendedWait(command: YamlExtendedWaitUntil): MaestroCommand {
-        if (command.visible == null && command.notVisible == null) {
-            throw SyntaxError("extendedWaitUntil expects either `visible` or `notVisible` to be provided")
+        val visibleAny = command.visibleAny?.takeIf { it.isNotEmpty() }
+
+        val hasVisible = command.visible != null
+        val hasNotVisible = command.notVisible != null
+        val hasVisibleAny = visibleAny != null
+
+        if (!hasVisible && !hasNotVisible && !hasVisibleAny) {
+            throw SyntaxError("extendedWaitUntil expects one of `visible`, `visibleAny`, or `notVisible` to be provided")
+        }
+
+        if (hasVisibleAny && (hasVisible || hasNotVisible)) {
+            throw SyntaxError("extendedWaitUntil: `visibleAny` cannot be combined with `visible` or `notVisible`")
+        }
+
+        visibleAny?.let { selectors ->
+            return MaestroCommand(
+                maestro.orchestra.AssertAnyVisibleCommand(
+                    selectors = selectors.map(::toElementSelector),
+                    timeout = command.timeout,
+                    label = command.label,
+                    optional = command.optional,
+                )
+            )
         }
 
         val condition = Condition(

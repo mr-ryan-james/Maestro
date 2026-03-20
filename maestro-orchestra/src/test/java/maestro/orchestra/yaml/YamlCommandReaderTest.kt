@@ -10,6 +10,7 @@ import maestro.TapRepeat
 import maestro.orchestra.AddMediaCommand
 import maestro.orchestra.AirplaneValue
 import maestro.orchestra.ApplyConfigurationCommand
+import maestro.orchestra.AssertAnyVisibleCommand
 import maestro.orchestra.AssertConditionCommand
 import maestro.orchestra.AssertNoneVisibleNowCommand
 import maestro.orchestra.BackPressCommand
@@ -61,6 +62,7 @@ import maestro.orchestra.yaml.junit.YamlCommandsExtension
 import maestro.orchestra.yaml.junit.YamlFile
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.api.assertThrows
 import java.nio.file.FileSystems
 import java.nio.file.Paths
 
@@ -861,6 +863,77 @@ internal class YamlCommandReaderTest {
                 timeout = "0",
             ),
         )
+    }
+
+    @Test
+    fun `yaml supports extendedWaitUntil visibleAny`() {
+        val flow = """
+            appId: com.example.app
+            ---
+            - extendedWaitUntil:
+                visibleAny:
+                  - text: Continue
+                  - id: academy-lesson-list-item
+                timeout: 5000
+        """.trimIndent()
+
+        val commands = YamlCommandReader.readCommands(Paths.get("/tmp/visible-any.yaml"), flow)
+            .mapNotNull { it.asCommand() }
+
+        assertThat(commands).hasSize(2)
+        assertThat(commands[1]).isEqualTo(
+            AssertAnyVisibleCommand(
+                selectors = listOf(
+                    ElementSelector(textRegex = "Continue"),
+                    ElementSelector(idRegex = "academy-lesson-list-item"),
+                ),
+                timeout = "5000",
+            ),
+        )
+    }
+
+    @Test
+    fun `yaml treats empty extendedWaitUntil visibleAny as absent`() {
+        val flow = """
+            appId: com.example.app
+            ---
+            - extendedWaitUntil:
+                visibleAny: []
+                visible:
+                  text: Continue
+                timeout: 5000
+        """.trimIndent()
+
+        val commands = YamlCommandReader.readCommands(Paths.get("/tmp/visible-any-empty.yaml"), flow)
+            .mapNotNull { it.asCommand() }
+
+        assertThat(commands).hasSize(2)
+        assertThat(commands[1]).isEqualTo(
+            AssertConditionCommand(
+                condition = Condition(
+                    visible = ElementSelector(textRegex = "Continue"),
+                ),
+                timeout = "5000",
+            ),
+        )
+    }
+
+    @Test
+    fun `yaml rejects extendedWaitUntil with empty visibleAny and no other condition`() {
+        val flow = """
+            appId: com.example.app
+            ---
+            - extendedWaitUntil:
+                visibleAny: []
+                timeout: 5000
+        """.trimIndent()
+
+        val exception = assertThrows<SyntaxError> {
+            YamlCommandReader.readCommands(Paths.get("/tmp/visible-any-empty-only.yaml"), flow)
+        }
+
+        assertThat(exception.message).contains("extendedWaitUntil expects one of")
+        assertThat(exception.message).contains("`visibleAny`")
     }
 
     @Test

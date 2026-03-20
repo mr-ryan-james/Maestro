@@ -469,6 +469,32 @@ data class TapFirstVisibleNowCommand(
     }
 }
 
+data class AssertAnyVisibleCommand(
+    val selectors: List<ElementSelector>,
+    val timeout: String? = null,
+    override val label: String? = null,
+    override val optional: Boolean = false,
+) : Command {
+
+    fun timeoutMs(): Long? {
+        return timeout?.replace("_", "")?.toLong()
+    }
+
+    override val originalDescription: String
+        get() {
+            val optional = if (optional || selectors.any { it.optional }) "(Optional) " else ""
+            return "Assert that ${optional}any of ${selectors.joinToString { it.description() }} are visible"
+        }
+
+    override fun evaluateScripts(jsEngine: JsEngine): Command {
+        return copy(
+            selectors = selectors.map { it.evaluateScripts(jsEngine) },
+            timeout = timeout?.evaluateScripts(jsEngine),
+            label = label?.evaluateScripts(jsEngine),
+        )
+    }
+}
+
 data class AssertNoneVisibleNowCommand(
     val selectors: List<ElementSelector>,
     override val label: String? = null,

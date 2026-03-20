@@ -12,12 +12,17 @@ import picocli.CommandLine
     description = [
         "Starts the long-lived Maestro daemon for hot-session automation, local API access, and app-bridge connections."
     ],
+    footerHeading = "%nLocal fork notes:%n",
+    footer = [
+        "Use the daemon for session reuse, local HTTP/WebSocket APIs, and project-aware automation tooling.",
+        "The daemon is optional acceleration infrastructure; direct `maestro test` remains the permanent non-daemon compatibility path."
+    ],
 )
 class DaemonCommand : Callable<Int> {
 
     @CommandLine.Option(
         names = ["--working-dir"],
-        description = ["Base working directory for resolving files and project-relative flow paths"],
+        description = ["Base working directory for resolving files, project-relative flow paths, and daemon project APIs"],
     )
     private var workingDir: File? = null
 

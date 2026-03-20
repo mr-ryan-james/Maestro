@@ -38,6 +38,7 @@ data class MaestroCommand(
     val assertConditionCommand: AssertConditionCommand? = null,
     val dismissKnownOverlaysCommand: DismissKnownOverlaysCommand? = null,
     val tapFirstVisibleNowCommand: TapFirstVisibleNowCommand? = null,
+    val assertAnyVisibleCommand: AssertAnyVisibleCommand? = null,
     val assertNoneVisibleNowCommand: AssertNoneVisibleNowCommand? = null,
     val assertScreenshotCommand: AssertScreenshotCommand? = null,
     val assertNoDefectsWithAICommand: AssertNoDefectsWithAICommand? = null,
@@ -89,6 +90,7 @@ data class MaestroCommand(
         assertConditionCommand = command as? AssertConditionCommand,
         dismissKnownOverlaysCommand = command as? DismissKnownOverlaysCommand,
         tapFirstVisibleNowCommand = command as? TapFirstVisibleNowCommand,
+        assertAnyVisibleCommand = command as? AssertAnyVisibleCommand,
         assertNoneVisibleNowCommand = command as? AssertNoneVisibleNowCommand,
         assertNoDefectsWithAICommand = command as? AssertNoDefectsWithAICommand,
         assertWithAICommand = command as? AssertWithAICommand,
@@ -140,6 +142,7 @@ data class MaestroCommand(
         assertConditionCommand != null -> assertConditionCommand
         dismissKnownOverlaysCommand != null -> dismissKnownOverlaysCommand
         tapFirstVisibleNowCommand != null -> tapFirstVisibleNowCommand
+        assertAnyVisibleCommand != null -> assertAnyVisibleCommand
         assertNoneVisibleNowCommand != null -> assertNoneVisibleNowCommand
         assertNoDefectsWithAICommand != null -> assertNoDefectsWithAICommand
         assertWithAICommand != null -> assertWithAICommand
@@ -188,6 +191,8 @@ data class MaestroCommand(
             copyTextCommand?.selector != null -> copyTextCommand.selector
             assertConditionCommand?.condition?.visible != null -> assertConditionCommand.condition.visible
             assertConditionCommand?.condition?.notVisible != null -> assertConditionCommand.condition.notVisible
+            assertAnyVisibleCommand?.selectors?.any { it.optional } == true ->
+                assertAnyVisibleCommand.selectors.first { it.optional }
             scrollUntilVisible?.selector != null -> scrollUntilVisible.selector
             else -> null
         }

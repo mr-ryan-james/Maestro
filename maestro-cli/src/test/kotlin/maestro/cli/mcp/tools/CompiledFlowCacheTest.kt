@@ -3,6 +3,7 @@ package maestro.cli.mcp.tools
 import com.google.common.truth.Truth.assertThat
 import java.nio.file.Files
 import java.nio.file.Paths
+import maestro.orchestra.AssertAnyVisibleCommand
 import maestro.orchestra.AssertConditionCommand
 import maestro.orchestra.DismissKnownOverlaysCommand
 import maestro.orchestra.ElementSelector
@@ -34,7 +35,7 @@ internal class CompiledFlowCacheTest {
             flowPath = Paths.get("/tmp/compiled-flow-optimization.yaml"),
             flowYaml = flow,
             env = mapOf("EXAMPLE" to "1"),
-            projectIndexVersion = "test-index",
+            dependencyVersion = "test-index",
         )
 
         assertThat(compiled.sourceCommandCount).isEqualTo(4)
@@ -99,6 +100,43 @@ internal class CompiledFlowCacheTest {
     }
 
     @Test
+    fun `compileInlineFlow preserves extendedWaitUntil visibleAny`() {
+        val flow = """
+            appId: com.example.app
+            ---
+            - waitForAnimationToEnd
+            - extendedWaitUntil:
+                visibleAny:
+                  - text: Continue
+                  - id: academy-lesson-list-item
+                timeout: 5000
+        """.trimIndent()
+
+        val compiled = CompiledFlowCache.compileInlineFlow(
+            flowPath = Paths.get("/tmp/compiled-flow-visible-any.yaml"),
+            flowYaml = flow,
+        )
+
+        assertThat(compiled.sourceCommandCount).isEqualTo(3)
+        assertThat(compiled.optimizedCommandCount).isEqualTo(3)
+
+        val commands = compiled.commands.mapNotNull { it.asCommand() }
+        assertThat(commands).containsExactly(
+            maestro.orchestra.ApplyConfigurationCommand(
+                config = maestro.orchestra.MaestroConfig(appId = "com.example.app"),
+            ),
+            maestro.orchestra.WaitForAnimationToEndCommand(timeout = null),
+            AssertAnyVisibleCommand(
+                selectors = listOf(
+                    ElementSelector(textRegex = "Continue"),
+                    ElementSelector(idRegex = "academy-lesson-list-item"),
+                ),
+                timeout = "5000",
+            ),
+        )
+    }
+
+    @Test
     fun `compileFlowFile cache invalidates on content change`() {
         val flowPath = Files.createTempFile("compiled-flow-cache-file", ".yaml")
         Files.writeString(
@@ -124,7 +162,10 @@ internal class CompiledFlowCacheTest {
         )
 
         val secondCompiled = CompiledFlowCache.compileFlowFile(flowPath)
-        val secondCommand = secondCompiled.commands.single().asCommand() as AssertConditionCommand
+        val secondCommand = secondCompiled.commands
+            .mapNotNull { it.asCommand() }
+            .filterIsInstance<AssertConditionCommand>()
+            .single()
 
         assertThat(firstCompiled.flowHash).isNotEqualTo(secondCompiled.flowHash)
         assertThat(secondCommand.condition.visibleNow?.idRegex).isEqualTo("home-tab-discover")

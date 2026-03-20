@@ -8,14 +8,20 @@ import maestro.cli.util.WorkingDirectory
 
 @CommandLine.Command(
     name = "mcp",
+    mixinStandardHelpOptions = true,
     description = [
-        "Starts the Maestro MCP server, exposing Maestro device and automation commands as Model Context Protocol (MCP) tools over STDIO for LLM agents and automation clients."
+        "Starts the built-in Maestro MCP server, exposing device/session automation plus project-aware flow tools over STDIO for LLM agents and automation clients."
+    ],
+    footerHeading = "%nLocal fork notes:%n",
+    footer = [
+        "The built-in MCP server is the supported local tool runtime for device/session control and project-aware flow tooling.",
+        "Daemon and bridge helpers are additive; direct non-daemon flow execution remains supported outside MCP."
     ],
 )
 class McpCommand : Callable<Int> {
     @CommandLine.Option(
         names = ["--working-dir"],
-        description = ["Base working directory for resolving files"]
+        description = ["Base working directory for resolving project-relative files and flows"]
     )
     private var workingDir: File? = null
 

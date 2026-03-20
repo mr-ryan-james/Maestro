@@ -3,9 +3,14 @@ package maestro.cli.daemon
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory
 import com.fasterxml.jackson.module.kotlin.KotlinModule
+import java.io.IOException
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.extension
@@ -192,41 +197,39 @@ object DaemonProjectCatalog {
         val cacheKey = normalizedRoot.pathString
         getCacheEntry(flowDiscoveryCache, cacheKey)?.let { return it }
 
-        val summaries = Files.walk(normalizedRoot).use { paths ->
-            paths.iterator().asSequence()
-                .filter { path -> Files.isRegularFile(path) }
-                .filter { path -> path.extension.lowercase() in FLOW_EXTENSIONS }
-                .filter { path -> isMaestroOwnedPath(normalizedRoot, path) }
-                .filterNot { path -> path.anyAncestorIgnored(normalizedRoot) }
-                .sortedWith(compareBy<Path> { preferredDirectoryPriority(it) }.thenBy { it.pathString })
-                .mapNotNull { flowPath ->
-                    runCatching {
-                        val parsed = parseFlowText(normalizedRoot, flowPath)
-                        if (parsed.commandCount == 0) {
-                            null
-                        } else {
-                            val warnings = parsed.warnings.toMutableList()
-                            val missingReferences = parsed.referencedFiles.filterNot { it.existsOnDisk }.map { it.value }
-                            if (missingReferences.isNotEmpty()) {
-                                warnings += "Missing referenced flows/files: ${missingReferences.joinToString(", ")}"
-                            }
-                            FlowSummary(
-                                path = flowPath,
-                                relativePath = normalizedRoot.relativize(flowPath).pathString.ifBlank { "." },
-                                appId = normalizeHeaderScalar(parsed.header["appId"]),
-                                name = normalizeHeaderScalar(parsed.header["name"]) ?: flowPath.name,
-                                tags = (parsed.header["tags"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty(),
-                                commandCount = parsed.commandCount,
-                                selectorCount = parsed.selectors.size,
-                                selectorCounts = parsed.selectorCounts,
-                                warnings = warnings,
-                                firstCommands = parsed.commandSummaries.take(5),
-                            )
+        val summaries = walkProjectFiles(normalizedRoot)
+            .asSequence()
+            .filter { path -> path.extension.lowercase() in FLOW_EXTENSIONS }
+            .filter { path -> isMaestroOwnedPath(normalizedRoot, path) }
+            .filterNot { path -> path.anyAncestorIgnored(normalizedRoot) }
+            .sortedWith(compareBy<Path> { preferredDirectoryPriority(it) }.thenBy { it.pathString })
+            .mapNotNull { flowPath ->
+                runCatching {
+                    val parsed = parseFlowText(normalizedRoot, flowPath)
+                    if (parsed.commandCount == 0) {
+                        null
+                    } else {
+                        val warnings = parsed.warnings.toMutableList()
+                        val missingReferences = parsed.referencedFiles.filterNot { it.existsOnDisk }.map { it.value }
+                        if (missingReferences.isNotEmpty()) {
+                            warnings += "Missing referenced flows/files: ${missingReferences.joinToString(", ")}"
                         }
-                    }.getOrNull()
-                }
-                .toList()
-        }
+                        FlowSummary(
+                            path = flowPath,
+                            relativePath = normalizedRoot.relativize(flowPath).pathString.ifBlank { "." },
+                            appId = normalizeHeaderScalar(parsed.header["appId"]),
+                            name = normalizeHeaderScalar(parsed.header["name"]) ?: flowPath.name,
+                            tags = (parsed.header["tags"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty(),
+                            commandCount = parsed.commandCount,
+                            selectorCount = parsed.selectors.size,
+                            selectorCounts = parsed.selectorCounts,
+                            warnings = warnings,
+                            firstCommands = parsed.commandSummaries.take(5),
+                        )
+                    }
+                }.getOrNull()
+            }
+            .toList()
 
         return setCacheEntry(flowDiscoveryCache, cacheKey, summaries)
     }
@@ -259,21 +262,19 @@ object DaemonProjectCatalog {
         getCacheEntry(testIdCatalogCache, cacheKey)?.let { return it }
 
         val matches = linkedMapOf<String, MutableSet<String>>()
-        Files.walk(normalizedRoot).use { paths ->
-            paths.iterator().asSequence()
-                .filter { path -> Files.isRegularFile(path) }
-                .filter { path -> path.extension.lowercase() in CODE_EXTENSIONS }
-                .filterNot { path -> path.anyAncestorIgnored(normalizedRoot) }
-                .forEach { filePath ->
-                    val text = runCatching { Files.readString(filePath) }.getOrNull() ?: return@forEach
-                    TEST_ID_PATTERNS.forEach { pattern ->
-                        pattern.findAll(text).forEach { match ->
-                            val value = match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return@forEach
-                            matches.getOrPut(value) { linkedSetOf() }.add(normalizedRoot.relativize(filePath).pathString.ifBlank { "." })
-                        }
+        walkProjectFiles(normalizedRoot)
+            .asSequence()
+            .filter { path -> path.extension.lowercase() in CODE_EXTENSIONS }
+            .filterNot { path -> path.anyAncestorIgnored(normalizedRoot) }
+            .forEach { filePath ->
+                val text = runCatching { Files.readString(filePath) }.getOrNull() ?: return@forEach
+                TEST_ID_PATTERNS.forEach { pattern ->
+                    pattern.findAll(text).forEach { match ->
+                        val value = match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return@forEach
+                        matches.getOrPut(value) { linkedSetOf() }.add(normalizedRoot.relativize(filePath).pathString.ifBlank { "." })
                     }
                 }
-        }
+            }
 
         val catalog = matches.entries
             .map { (value, files) ->
@@ -301,30 +302,28 @@ object DaemonProjectCatalog {
         val digest = MessageDigest.getInstance("SHA-256")
         var fileCount = 0
 
-        Files.walk(normalizedRoot).use { paths ->
-            paths.iterator().asSequence()
-                .filter { path -> Files.isRegularFile(path) }
-                .filterNot { path -> path.anyAncestorIgnored(normalizedRoot) }
-                .filter { path ->
-                    isMaestroOwnedPath(normalizedRoot, path) || path.extension.lowercase() in CODE_EXTENSIONS
-                }
-                .sortedBy { path ->
-                    runCatching { normalizedRoot.relativize(path).pathString }.getOrElse { path.pathString }
-                }
-                .forEach { filePath ->
-                    val relativePath = runCatching { normalizedRoot.relativize(filePath).pathString }.getOrElse { filePath.pathString }
-                    val attributes = runCatching {
-                        Files.readAttributes(filePath, "basic:size,lastModifiedTime")
-                    }.getOrNull() ?: return@forEach
-                    fileCount += 1
-                    digest.update(relativePath.toByteArray())
-                    digest.update(0)
-                    digest.update(attributes["size"].toString().toByteArray())
-                    digest.update(0)
-                    digest.update(attributes["lastModifiedTime"].toString().toByteArray())
-                    digest.update(0)
-                }
-        }
+        walkProjectFiles(normalizedRoot)
+            .asSequence()
+            .filterNot { path -> path.anyAncestorIgnored(normalizedRoot) }
+            .filter { path ->
+                isMaestroOwnedPath(normalizedRoot, path) || path.extension.lowercase() in CODE_EXTENSIONS
+            }
+            .sortedBy { path ->
+                runCatching { normalizedRoot.relativize(path).pathString }.getOrElse { path.pathString }
+            }
+            .forEach { filePath ->
+                val relativePath = runCatching { normalizedRoot.relativize(filePath).pathString }.getOrElse { filePath.pathString }
+                val attributes = runCatching {
+                    Files.readAttributes(filePath, "basic:size,lastModifiedTime")
+                }.getOrNull() ?: return@forEach
+                fileCount += 1
+                digest.update(relativePath.toByteArray())
+                digest.update(0)
+                digest.update(attributes["size"].toString().toByteArray())
+                digest.update(0)
+                digest.update(attributes["lastModifiedTime"].toString().toByteArray())
+                digest.update(0)
+            }
 
         val digestHex = digest.digest().joinToString(separator = "") { byte -> "%02x".format(byte) }
         val version = "project:${normalizedRoot}:$fileCount:$digestHex"
@@ -813,6 +812,44 @@ object DaemonProjectCatalog {
     private fun <T> setCacheEntry(cache: ConcurrentHashMap<String, CacheEntry<T>>, key: String, value: T): T {
         cache[key] = CacheEntry(value = value, expiresAtMs = System.currentTimeMillis() + CACHE_TTL_MS)
         return value
+    }
+
+    private fun walkProjectFiles(projectRoot: Path): List<Path> {
+        if (!Files.exists(projectRoot)) {
+            return emptyList()
+        }
+
+        val files = mutableListOf<Path>()
+        Files.walkFileTree(projectRoot, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (dir != projectRoot && (dir.anyAncestorIgnored(projectRoot) || dir.isTransientWorkspacePath())) {
+                    return FileVisitResult.SKIP_SUBTREE
+                }
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (attrs.isRegularFile && !file.isTransientWorkspacePath()) {
+                    files.add(file)
+                }
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+                return if (exc is NoSuchFileException || file.isTransientWorkspacePath()) {
+                    FileVisitResult.CONTINUE
+                } else {
+                    throw exc
+                }
+            }
+        })
+
+        return files
+    }
+
+    private fun Path.isTransientWorkspacePath(): Boolean {
+        val fileName = fileName?.toString() ?: return false
+        return fileName.startsWith(".watchman-cookie-")
     }
 }
 

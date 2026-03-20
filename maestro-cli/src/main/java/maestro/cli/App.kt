@@ -54,6 +54,15 @@ import kotlin.system.exitProcess
 
 @Command(
     name = "maestro",
+    description = [
+        "Local Maestro CLI with built-in daemon and MCP support. Direct `maestro test` flows remain fully supported alongside the daemon hot path."
+    ],
+    footerHeading = "%nLocal fork notes:%n",
+    footer = [
+        "--driver-host-port is the shared-host isolation port for concurrent iOS XCTest and Android driver sessions.",
+        "`maestro daemon` is an optional acceleration path for hot-session automation and local APIs; direct `maestro test` remains the permanent non-daemon path.",
+        "`maestro mcp` is the built-in local MCP server for device/session control plus project-aware flow tools."
+    ],
     subcommands = [
         TestCommand::class,
         CloudCommand::class,
@@ -95,7 +104,7 @@ class App {
 
     @Option(
         names = ["--driver-host-port"],
-        description = ["AndroidDriver host port for instrumentation communication (default: 7001)"]
+        description = ["Shared driver/XCTest host port for local device sessions and concurrent runs (default: 7001)"]
     )
     var driverHostPort: Int? = null
 

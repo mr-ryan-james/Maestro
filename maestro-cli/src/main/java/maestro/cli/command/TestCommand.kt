@@ -81,7 +81,15 @@ import maestro.device.Platform
 
 @CommandLine.Command(
     name = "test",
-    description = ["Test a Flow or set of Flows on a local iOS Simulator or Android Emulator"],
+    description = [
+        "Test a Flow or set of Flows on a local iOS Simulator or Android Emulator. This remains the supported direct CLI path even when wrappers prefer the daemon hot path."
+    ],
+    footerHeading = "%nLocal fork notes:%n",
+    footer = [
+        "Inherited global options still apply here, including --driver-host-port for shared-host isolation and concurrent local runs.",
+        "--run-label and --run-owner are exported in MAESTRO_RUN_* metadata and included in logs for ownership-safe debugging.",
+        "--force-stale-kill is an emergency override only; normal runs should keep the ownership-safe cleanup default."
+    ],
 )
 class TestCommand : Callable<Int> {
 
@@ -231,19 +239,19 @@ class TestCommand : Callable<Int> {
 
     @Option(
         names = ["--run-label"],
-        description = ["Optional run label included in Maestro logs and child process metadata."],
+        description = ["Optional run label exported in MAESTRO_RUN_* metadata and included in logs and child processes."],
     )
     private var runLabel: String? = null
 
     @Option(
         names = ["--run-owner"],
-        description = ["Optional run owner included in Maestro logs and child process metadata."],
+        description = ["Optional run owner exported in MAESTRO_RUN_* metadata and included in logs and child processes."],
     )
     private var runOwner: String? = null
 
     @Option(
         names = ["--force-stale-kill"],
-        description = ["Force stale XCTest cleanup even if ownership metadata indicates another run."],
+        description = ["Emergency override that forces stale XCTest cleanup even if ownership metadata indicates another run."],
     )
     private var forceStaleKill: Boolean? = null
     

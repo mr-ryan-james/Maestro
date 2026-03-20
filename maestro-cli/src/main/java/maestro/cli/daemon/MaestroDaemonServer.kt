@@ -80,6 +80,29 @@ private val daemonLogger = LoggerFactory.getLogger("MaestroDaemon")
 private val daemonJson = Json { ignoreUnknownKeys = true }
 private val daemonMapper = jacksonObjectMapper()
 
+private fun daemonEndpointFailureJson(
+    flowPathRaw: String?,
+    error: Throwable,
+): JsonObject {
+    val rootCause = generateSequence(error) { current -> current.cause }.last()
+    val failureClass = when {
+        rootCause.message?.contains("session_id", ignoreCase = true) == true -> "session"
+        rootCause is IllegalArgumentException -> "input"
+        else -> "daemon_internal"
+    }
+    val infrastructure = failureClass != "input"
+    return buildJsonObject {
+        put("ok", JsonPrimitive(false))
+        put("error", JsonPrimitive(rootCause.message ?: rootCause::class.java.simpleName))
+        put("detail", JsonPrimitive(rootCause::class.java.name))
+        put("failure_class", JsonPrimitive(failureClass))
+        put("infrastructure", JsonPrimitive(infrastructure))
+        put("retryable", JsonPrimitive(failureClass == "session"))
+        put("fallback_recommended", JsonPrimitive(infrastructure))
+        flowPathRaw?.let { put("flow_path", JsonPrimitive(it)) }
+    }
+}
+
 fun runMaestroDaemonServer(port: Int) {
     val server = embeddedServer(Netty, host = "127.0.0.1", port = port) {
         install(WebSockets)
@@ -338,8 +361,14 @@ fun runMaestroDaemonServer(port: Int) {
 
             post("/api/run_compiled_flow") {
                 val body = call.receiveJsonObject()
-                val sessionHandle = requiredSessionHandle(body)
-                call.respondJson(runCompiledFlow(sessionHandle, body))
+                val flowPathRaw = body.stringValue("flow_path", "flowPath")
+                val result = runCatching {
+                    val sessionHandle = requiredSessionHandle(body)
+                    runCompiledFlow(sessionHandle, body)
+                }.getOrElse { error ->
+                    daemonEndpointFailureJson(flowPathRaw, error)
+                }
+                call.respondJson(result)
             }
 
             post("/run") {
@@ -1711,11 +1740,6 @@ private fun resolveProjectRoot(body: JsonObject): String? =
 private fun resolveFlowPath(projectRoot: String?, flowPath: String): Path =
     ProjectToolSupport.resolvePath(projectRoot, flowPath)
 
-private fun projectIndexVersion(
-    projectRoot: String?,
-    forceRefresh: Boolean = false,
-): String = ProjectToolSupport.projectIndexVersion(projectRoot, forceRefresh)
-
 private fun selectorRegex(value: String, useFuzzyMatching: Boolean): String =
     if (useFuzzyMatching) ".*${Regex.escape(value)}.*" else value
 
@@ -1840,4 +1864,3 @@ private suspend fun ApplicationCall.respondJson(
 
 private fun normalizeBatchActionType(raw: String): String =
     raw.trim().replace("-", "_").lowercase()
-
