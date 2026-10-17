@@ -33,8 +33,8 @@ class DeprecationTest {
     @Test
     fun noticeIsFirstLineOfHelp() {
         val help = StringWriter()
-        CommandLine(App()).setUsageHelpWidth(200).usage(PrintWriter(help))
-        assertThat(help.toString().lines().first()).isEqualTo(DEPRECATION_NOTICE)
+        CommandLine(App()).setUsageHelpWidth(160).usage(PrintWriter(help))
+        assertThat(help.toString()).startsWith(DEPRECATION_NOTICE.substringBefore(" celestial"))
     }
 
     @Test

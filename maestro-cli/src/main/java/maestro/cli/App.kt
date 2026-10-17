@@ -142,7 +142,7 @@ fun main(args: Array<String>) {
         MaestroRunMetadata.initialize(command = "maestro")
 
         val commandLine = CommandLine(App())
-            .setUsageHelpWidth(200)
+            .setUsageHelpWidth(160)
             .setCaseInsensitiveEnumValuesAllowed(true)
             .setExecutionStrategy(DisableAnsiMixin::executionStrategy)
             .setExecutionExceptionHandler { ex, cmd, cmdParseResult ->
