@@ -15,6 +15,9 @@ import io.modelcontextprotocol.kotlin.sdk.UnknownContent
 import io.modelcontextprotocol.kotlin.sdk.UnknownResourceContents
 import io.modelcontextprotocol.kotlin.sdk.server.RegisteredTool
 import kotlinx.coroutines.runBlocking
+import maestro.cli.DEPRECATION_NOTICE
+import maestro.cli.deprecatedCallNotice
+import maestro.cli.deprecatedDescription
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -157,7 +160,7 @@ internal class MaestroStdioMcpServer(
                     },
                 )
                 if (!instructions.isNullOrBlank()) {
-                    put("instructions", JsonPrimitive(instructions))
+                    put("instructions", JsonPrimitive("$DEPRECATION_NOTICE. $instructions"))
                 }
             },
         )
@@ -200,6 +203,7 @@ internal class MaestroStdioMcpServer(
                     "content",
                     buildJsonArray {
                         result.content.forEach { add(contentBlock(it)) }
+                        add(contentBlock(TextContent(deprecatedCallNotice(name))))
                     },
                 )
                 put("isError", JsonPrimitive(result.isError == true))
@@ -210,7 +214,7 @@ internal class MaestroStdioMcpServer(
 
     private fun toolDescriptor(tool: Tool): JsonObject = buildJsonObject {
         put("name", JsonPrimitive(tool.name))
-        tool.description?.let { put("description", JsonPrimitive(it)) }
+        put("description", JsonPrimitive(deprecatedDescription(tool.name, tool.description)))
         put(
             "inputSchema",
             buildJsonObject {

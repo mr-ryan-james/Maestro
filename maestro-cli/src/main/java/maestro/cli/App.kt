@@ -57,6 +57,7 @@ import kotlin.system.exitProcess
 
 @Command(
     name = "maestro",
+    headerHeading = "$DEPRECATION_NOTICE%n%n",
     subcommands = [
         TestCommand::class,
         CloudCommand::class,
@@ -123,6 +124,7 @@ private fun printVersion() {
 }
 
 fun main(args: Array<String>) {
+    printDeprecationNotice()
     val protocolMode = args.firstOrNull() in setOf("mcp", "daemon")
     // Disable icon in Mac dock
     // https://stackoverflow.com/a/17544259
@@ -140,7 +142,7 @@ fun main(args: Array<String>) {
         MaestroRunMetadata.initialize(command = "maestro")
 
         val commandLine = CommandLine(App())
-            .setUsageHelpWidth(160)
+            .setUsageHelpWidth(200)
             .setCaseInsensitiveEnumValuesAllowed(true)
             .setExecutionStrategy(DisableAnsiMixin::executionStrategy)
             .setExecutionExceptionHandler { ex, cmd, cmdParseResult ->
